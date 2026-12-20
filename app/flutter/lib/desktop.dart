@@ -82,7 +82,8 @@ class _DesktopConsoleState extends State<DesktopConsole> {
   DesktopSession? _session;
   Future<void>? _starting;
   bool? _downloading;
-  ui.Image? _frame;
+  final _display = DesktopDisplay();
+  ui.Image? get _frame => _display.value;
   DesktopFrame? _pendingFrame;
   DesktopGuest get _selected => _preferences.value.profile;
   DesktopGuest? _activeGuest;
@@ -102,7 +103,6 @@ class _DesktopConsoleState extends State<DesktopConsole> {
   final _sshPort = ValueNotifier<int?>(null);
   bool _guestView = false;
 
-  /// the compact window: the phone alone, the window shrunk to it (Windows), Esc goes back
   bool _compact = false;
 
   @override
@@ -588,8 +588,7 @@ class _DesktopConsoleState extends State<DesktopConsole> {
       _guestView = false;
       _pointer = null;
       _pendingFrame = null;
-      _frame?.dispose();
-      _frame = null;
+      _display.present(null);
     });
     if (_compact) unawaited(_setCompact(false));
     if (failed) _showLogs();
@@ -633,10 +632,10 @@ class _DesktopConsoleState extends State<DesktopConsole> {
         _decodeMicros += _decodeClock.elapsedMicroseconds;
         _framesShown++;
         if (mounted && _run == run) {
-          setState(() {
-            _frame?.dispose();
-            _frame = image;
-          });
+          if (_display.present(image)) {
+            setState(() {});
+            if (_compact) unawaited(_sizeWindow(true));
+          }
         } else {
           image.dispose();
         }
@@ -774,6 +773,9 @@ class _DesktopConsoleState extends State<DesktopConsole> {
   };
 
   KeyEventResult _keyboard(FocusNode node, KeyEvent event) {
+    if ((_compact || _guestView) && event.logicalKey == LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
     final session = _session;
     if (session == null || _stopping || event is KeyUpEvent) return KeyEventResult.ignored;
     final keyboard = HardwareKeyboard.instance;
@@ -925,7 +927,7 @@ class _DesktopConsoleState extends State<DesktopConsole> {
         ),
       );
     }
-    _frame?.dispose();
+    _display.dispose();
     _logs.dispose();
     _sshPort.dispose();
     _screenFocus.dispose();
@@ -966,12 +968,7 @@ class _DesktopConsoleState extends State<DesktopConsole> {
             },
             onPointerPanZoomUpdate: (event) =>
                 _scrollSwipe(event.localPosition, event.localPanDelta, size),
-            child: ColoredBox(
-              color: Colors.black,
-              child: frame != null
-                  ? RawImage(image: frame, fit: BoxFit.fill)
-                  : const SizedBox.expand(),
-            ),
+            child: DesktopPanel(display: _display),
           ),
           );
         },
@@ -986,6 +983,7 @@ class _DesktopConsoleState extends State<DesktopConsole> {
         onButton: _session != null && !_stopping
             ? (kind, pressed) => _session?.input(kind, pressed ? 1 : 0, 0)
             : null,
+        onMove: _compact ? () => _window('move') : null,
         screen: screen,
       ),
     );
@@ -1245,7 +1243,10 @@ class _DesktopConsoleState extends State<DesktopConsole> {
   Future<void> _setCompact(bool on) async {
     _finishSwipe();
     setState(() => _compact = on);
-    if (!Platform.isWindows) return;
+    await _sizeWindow(on);
+  }
+
+  Future<void> _sizeWindow(bool on) async {
     final frame = _frame;
     final aspect = desktopDeviceAspect(
       _activeGuest ?? _selected,
@@ -1267,24 +1268,10 @@ class _DesktopConsoleState extends State<DesktopConsole> {
       autofocus: true,
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: Stack(
-          children: [
-            Positioned.fill(child: _screen(strings, fitWindow: true)),
-            Positioned(
-              top: 4,
-              right: 4,
-              child: Opacity(
-                opacity: 0.55,
-                child: IconButton(
-                  tooltip: _say('Обычный режим (Esc)', 'Full window (Esc)'),
-                  visualDensity: VisualDensity.compact,
-                  color: Colors.white,
-                  onPressed: () => _setCompact(false),
-                  icon: const Icon(Icons.close_fullscreen_rounded, size: 18),
-                ),
-              ),
-            ),
-          ],
+        body: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTap: () => _setCompact(false),
+          child: _screen(strings, fitWindow: true),
         ),
       ),
     ),
@@ -1359,7 +1346,7 @@ class _DesktopConsoleState extends State<DesktopConsole> {
           actions: [
             if (_session != null && !_stopping)
               IconButton(
-                tooltip: _say('Компактный режим: только iPhone (Esc — выход)', 'Compact: the phone alone (Esc to leave)'),
+                tooltip: strings.deviceOnly,
                 onPressed: () => _setCompact(true),
                 icon: const Icon(Icons.phone_iphone_rounded),
               ),

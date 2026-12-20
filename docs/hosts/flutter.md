@@ -18,6 +18,8 @@ use **Settings → Device and disk → Prepared iOS directory** to boot a disk y
 
 after boot, click and drag in the screen to send touch. wheel and trackpad scroll over the screen send swipes. **Home**, **Sleep** and the available volume buttons are below the guest details. use **Expand guest screen** in the toolbar to give the display the whole window. press Escape or **Return to console** to go back. copy the loopback address in the console or **Settings → Terminal and SSH** to use an ssh client. turn on **Show live performance** in settings to see guest mips and host cpu for the last 20 seconds. 100% cpu is one fully used logical core.
 
+choose **Device only** in the toolbar to hide the console and window controls. drag the bezel to move the window. press Escape or right-click to return.
+
 wait for **Stop** to finish before copying the guest directory. the standalone app uses `brighton/guests/<build>` under the host data directory. on linux that is `${XDG_DATA_HOME:-~/.local/share}`, on macos it is `~/Library/Application Support`, and on windows it is `LOCALAPPDATA` with `APPDATA` as a fallback. set `BRIGHTON_DATA_DIR` to use a different guest root. managed firmware downloads and the cydia cache sit in `firmware/` and `cydia/` under that root.
 
 ## android

@@ -17,6 +17,7 @@
   "iosPreparation": "iOS 设置",
   "start": "启动",
   "stop": "停止",
+  "deviceOnly": "仅显示设备（按 Esc 或右键单击退出）",
   "expandGuestView": "展开访客系统屏幕",
   "exitGuestView": "返回控制台",
   "fullscreen": "全屏",

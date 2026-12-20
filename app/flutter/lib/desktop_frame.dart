@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 import 'desktop_guest.dart';
@@ -10,17 +12,58 @@ double desktopDeviceAspect(DesktopGuest profile, {bool landscape = false}) {
   return landscape ? 1 / aspect : aspect;
 }
 
+class DesktopDisplay extends ValueNotifier<ui.Image?> {
+  DesktopDisplay() : super(null);
+
+  // only the first frame and rotations change the console layout
+  bool present(ui.Image? image) {
+    final previous = value;
+    if (identical(previous, image)) return false;
+    final layoutChanged = previous == null ||
+        image == null ||
+        (previous.width > previous.height) != (image.width > image.height);
+    value = image;
+    previous?.dispose();
+    return layoutChanged;
+  }
+
+  @override
+  void dispose() {
+    value?.dispose();
+    super.dispose();
+  }
+}
+
+class DesktopPanel extends StatelessWidget {
+  const DesktopPanel({super.key, required this.display});
+
+  final DesktopDisplay display;
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: ColoredBox(
+      color: Colors.black,
+      child: ValueListenableBuilder<ui.Image?>(
+        valueListenable: display,
+        builder: (_, image, _) => RawImage(image: image, fit: BoxFit.fill),
+      ),
+    ),
+  );
+}
+
 class DesktopDeviceFrame extends StatelessWidget {
   const DesktopDeviceFrame({
     super.key,
     required this.profile,
     required this.screen,
     required this.onButton,
+    this.onMove,
     this.landscape = false,
   });
 
   final DesktopGuest profile;
   final Widget screen;
+  final VoidCallback? onMove;
   final void Function(int, bool)? onButton;
   final bool landscape;
 
@@ -60,6 +103,15 @@ class DesktopDeviceFrame extends StatelessWidget {
                 ),
                 child: Stack(
                   children: [
+                    if (onMove != null)
+                      Positioned.fill(
+                        child: Listener(
+                          behavior: HitTestBehavior.opaque,
+                          onPointerDown: (event) {
+                            if (event.buttons == 1) onMove!();
+                          },
+                        ),
+                      ),
                     part(
                       geometry.panel,
                       RotatedBox(

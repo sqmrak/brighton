@@ -17,6 +17,7 @@
   "iosPreparation": "iOS setup",
   "start": "Start",
   "stop": "Stop",
+  "deviceOnly": "Device only (Esc or right-click to exit)",
   "expandGuestView": "Expand guest screen",
   "exitGuestView": "Return to console",
   "fullscreen": "Full screen",

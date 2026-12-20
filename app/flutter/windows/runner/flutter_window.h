@@ -37,6 +37,7 @@ class FlutterWindow : public Win32Window {
   // "dev.brighton.app/window": compact (the window shrinks to the phone, aspect = width / height) and restore
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
   WINDOWPLACEMENT placement_before_compact_{};
+  LONG_PTR saved_style_ = 0;
   bool compact_ = false;
   void Compact(double aspect);
   void RestoreFromCompact();

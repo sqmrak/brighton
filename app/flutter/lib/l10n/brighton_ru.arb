@@ -17,6 +17,7 @@
   "iosPreparation": "Подготовка iOS",
   "start": "Запуск",
   "stop": "Стоп",
+  "deviceOnly": "Только устройство (Esc или правая кнопка мыши для выхода)",
   "expandGuestView": "Развернуть экран гостя",
   "exitGuestView": "Вернуться в консоль",
   "fullscreen": "Полный экран",

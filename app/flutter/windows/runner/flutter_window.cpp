@@ -48,6 +48,10 @@ bool FlutterWindow::OnCreate() {
     } else if (call.method_name() == "restore") {
       RestoreFromCompact();
       result->Success();
+    } else if (call.method_name() == "move") {
+      ReleaseCapture();
+      SendMessageW(GetHandle(), WM_NCLBUTTONDOWN, HTCAPTION, 0);
+      result->Success();
     } else {
       result->NotImplemented();
     }
@@ -109,28 +113,30 @@ void FlutterWindow::Compact(double aspect) {
   if (!compact_) {
     placement_before_compact_.length = sizeof(placement_before_compact_);
     GetWindowPlacement(window, &placement_before_compact_);
+    if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
+    saved_style_ = GetWindowLongPtrW(window, GWL_STYLE);
+    SetWindowLongPtrW(window, GWL_STYLE, (saved_style_ & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
     compact_ = true;
   }
-  if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
-  // the phone at 85% of the work area's height, centred on the monitor the window is on
   MONITORINFO monitor{sizeof(monitor)};
   GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
   RECT work = monitor.rcWork;
   LONG height = static_cast<LONG>((work.bottom - work.top) * 0.85);
+  LONG limit = static_cast<LONG>((work.right - work.left) * 0.85);
+  if (height * aspect > limit) height = static_cast<LONG>(limit / aspect);
   LONG width = static_cast<LONG>(height * aspect);
-  RECT frame{0, 0, width, height};
-  DWORD style = static_cast<DWORD>(GetWindowLongW(window, GWL_STYLE));
-  DWORD extended = static_cast<DWORD>(GetWindowLongW(window, GWL_EXSTYLE));
-  AdjustWindowRectEx(&frame, style, FALSE, extended);
-  LONG outer_width = frame.right - frame.left, outer_height = frame.bottom - frame.top;
-  LONG left = work.left + ((work.right - work.left) - outer_width) / 2;
-  LONG top = work.top + ((work.bottom - work.top) - outer_height) / 2;
-  SetWindowPos(window, nullptr, left, top, outer_width, outer_height, SWP_NOZORDER | SWP_NOACTIVATE);
+  LONG left = work.left + (work.right - work.left - width) / 2;
+  LONG top = work.top + (work.bottom - work.top - height) / 2;
+  SetWindowPos(window, nullptr, left, top, width, height,
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 void FlutterWindow::RestoreFromCompact() {
   if (!compact_) return;
   compact_ = false;
+  SetWindowLongPtrW(GetHandle(), GWL_STYLE, saved_style_);
+  SetWindowPos(GetHandle(), nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
   SetWindowPlacement(GetHandle(), &placement_before_compact_);
 }
 
