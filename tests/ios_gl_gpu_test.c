@@ -2610,6 +2610,8 @@ static void ios_copy_attributes_test(void) {
     glRenderbufferStorage(GL_RENDERBUFFER,GL_STENCIL_INDEX8,2,2);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_STENCIL_ATTACHMENT,GL_RENDERBUFFER,source_stencil);
     CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(1,0,0,1);
+    glClear(GL_COLOR_BUFFER_BIT);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     const int32_t crop[] = {1,2,3,4};
@@ -2674,8 +2676,17 @@ static void ios_copy_attributes_test(void) {
         CHECK(value == 40001);
         glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,&value);
         CHECK(value == GL_CLAMP_TO_EDGE);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&value);
-        CHECK(value == (pass ? 0 : 2));
+        /* ES 3.0 cannot query a texture level, check the shared image itself */
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,40001,0);
+        if (pass) {
+            CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT);
+        } else {
+            CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+            GLubyte pixel[4] = {0};
+            glReadPixels(1,1,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+            CHECK(pixel[0] == 255 && !pixel[1] && !pixel[2] && pixel[3] == 255);
+        }
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target_texture,0);
         ios_call(destination,&memory,127,(const uint32_t[]){GL_TEXTURE_2D,0x8B9D,0x300},3);
         CHECK(!memcmp(memory.bytes+0x300,crop,sizeof(crop)));
         ios_call(destination,&memory,104,(const uint32_t[]){0xBA0,0x300},2);
