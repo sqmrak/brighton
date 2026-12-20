@@ -14,7 +14,10 @@ $version = (Select-String '^version: (\S+)' app/flutter/pubspec.yaml).Matches.Gr
 $name = "Brighton-v$version-windows-$arch"
 $runtime = Join-Path $stage 'runtime'
 
-py -3 -B -m windows --output $runtime --graphics $env:BRIGHTON_GRAPHICS --zlib $env:BRIGHTON_ZLIB
+# swiftc can report the import library directory separately from the runtime
+$swiftCore = @(where.exe '$PATH:swiftCore.dll')
+$swiftRuntime = Split-Path -Parent $swiftCore[0]
+py -3 -B -m windows --output $runtime --swift-runtime $swiftRuntime --graphics $env:BRIGHTON_GRAPHICS --zlib $env:BRIGHTON_ZLIB
 Push-Location app/flutter
 try {
     flutter build windows --release
@@ -33,5 +36,5 @@ foreach ($path in @('brighton.exe', 'flutter_windows.dll', 'runtime/brighton-des
 
 $zip = Join-Path $stage "$name.zip"
 Compress-Archive -LiteralPath $bundle -DestinationPath $zip
-tar.exe -tf $zip
+py -3 -B scripts/check_windows_zip.py $zip
 Move-Item -LiteralPath $zip -Destination (Join-Path $dist "$name.zip") -Force

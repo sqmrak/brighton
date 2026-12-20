@@ -152,7 +152,6 @@ def build(args):
 
     if windows:
         shared = [graphics / "bin", zlib / "bin", *runtime_paths]
-        shared += [Path(path) for path in os.environ.get("PATH", "").split(os.pathsep) if path]
         windows_libraries(binaries, shared, args.output)
     elif mac:
         mac_graphics(graphics, binaries, args.output)

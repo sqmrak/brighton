@@ -92,6 +92,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $env:BRIGHTON_GRAPHICS = "$env:RUNNER_TEMP\angle"
+          python -B -m unittest discover -s tests -p test_windows_runtime.py
           python scripts/ci_angle.py windows-x64 $env:BRIGHTON_GRAPHICS
           vcpkg install zlib:x64-windows-static-md --x-install-root="$env:RUNNER_TEMP\installed"
           $env:BRIGHTON_ZLIB = "$env:RUNNER_TEMP\installed\x64-windows-static-md"
