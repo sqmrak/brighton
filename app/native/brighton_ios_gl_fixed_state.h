@@ -124,6 +124,7 @@ struct brighton_fixed_textures {
 };
 
 struct brighton_fixed {
+    uint8_t es30;
     uint32_t matrix_mode;
     float modelview[FIXED_MODELVIEW_DEPTH][16], projection[FIXED_PROJECTION_DEPTH][16], texture[FIXED_UNITS][FIXED_TEXTURE_DEPTH][16];
     unsigned modelview_top, projection_top, texture_top[FIXED_UNITS];

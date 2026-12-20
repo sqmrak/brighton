@@ -7,6 +7,7 @@ run these from the brighton checkout. after `make rust`, use `swift test --build
 - `make frame-test` checks frame copies and pixel conversion.
 - `make ios-ctl-test` checks the guest zip and tzif readers.
 - `make pvrtc-test` and `make ios-gl-format-test` check texture decoding and format mappings.
+- `make ios-gl-es30-test` uses Mesa with ES 3.0 and checks shared contexts, repeated presentation and pixel readback with and without EGL fence sync.
 - `make ios-gl-test` checks the gl backend through egl and gles.
 - `ARMv7CPUTests` and `ThumbExecutionTests` check arm and thumb execution.
 - `TranslationCacheEvictionTests` and `TLBRetryExecutionTests` check invalidation and access retries.

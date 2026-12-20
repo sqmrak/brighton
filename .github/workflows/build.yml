@@ -76,8 +76,8 @@ jobs:
       - if: matrix.host == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang ninja-build cmake pkg-config libgtk-3-dev libssl-dev zlib1g-dev libegl-dev libgles-dev patchelf lld liblzma-dev
-          make BRIGHTON_HOST_CC=clang frame-test
+          sudo apt-get install -y clang ninja-build cmake pkg-config libgtk-3-dev libssl-dev zlib1g-dev libegl-dev libgles-dev patchelf lld liblzma-dev libgl1-mesa-dri
+          make BRIGHTON_HOST_CC=clang frame-test ios-gl-es30-test
           cargo test --locked --release --manifest-path core/rust/Cargo.toml --features std
           export BRIGHTON_CC="$(command -v clang)" BRIGHTON_SWIFTC="$(command -v swiftc)"
           export CC=/usr/bin/clang CXX=/usr/bin/clang++
@@ -102,6 +102,12 @@ jobs:
             Copy-Item $libs[0].FullName "$env:BRIGHTON_ZLIB\lib\z.lib"
           }
           $env:BRIGHTON_CC = Join-Path (Split-Path (Get-Command swiftc.exe).Source) clang.exe
+          $sources = @(Get-ChildItem app/native/*.c | ForEach-Object { $_.FullName })
+          $angle = $env:BRIGHTON_GRAPHICS
+          & $env:BRIGHTON_CC -std=gnu99 -Iapp/native -Icore/session "-I$angle/include" @sources tests/ios_gl_es30_test.c "$angle/lib/libEGL.lib" "$angle/lib/libGLESv2.lib" -o "$angle/bin/ios-gl-test.exe"
+          $env:ANGLE_DEFAULT_PLATFORM = 'd3d11-warp'
+          & "$angle/bin/ios-gl-test.exe"
+          Remove-Item Env:ANGLE_DEFAULT_PLATFORM
           ./scripts/package_windows.ps1
       - if: matrix.host == 'android'
         uses: actions/setup-java@v4

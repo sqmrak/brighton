@@ -95,7 +95,8 @@ static struct brighton_fixed *state_of(struct brighton_client_arrays *arrays) {
     GLfloat range[2] = {1, 1};
     glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, range);
     state->smooth_point_max = fmaxf(1, floorf(range[1]) - 2);
-    state->geometry_supported = brighton_gl_has_extension((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_geometry_shader");
+    state->es30 = arrays->extra.es30;
+    state->geometry_supported = !state->es30 && brighton_gl_has_extension((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_geometry_shader");
     state->cap[CAP_MULTISAMPLE] = 1;
     state->multisample_supported = brighton_gl_has_extension((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_multisample_compatibility");
     state->clip_supported = brighton_gl_has_extension((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_clip_cull_distance");
@@ -226,7 +227,7 @@ static void bind_texture(struct brighton_fixed *state, unsigned unit, GLuint nam
 GLint fixed_texture_format(struct brighton_fixed *state, unsigned unit) {
     struct fixed_texture *texture = fixed_texture_at(state, unit);
     if (!texture || !texture->name) return 0;
-    if (!texture->format_known) {
+    if (!texture->format_known && !state->es30) {
         glActiveTexture(GL_TEXTURE0 + unit);
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &texture->format);
         glActiveTexture(GL_TEXTURE0 + state->native_unit);
@@ -729,6 +730,7 @@ static int texture_crop(struct brighton_client_arrays *arrays, uint32_t slot, co
 }
 
 static int draw_texture(struct brighton_client_arrays *arrays, struct brighton_fixed *state, const float *rectangle) {
+    if (state->es30) return BRIGHTON_GL_UNSUPPORTED;
     for (unsigned i = 0; i < 5; i++) if (!isfinite(rectangle[i])) return BRIGHTON_GL_ARGUMENT;
     if (rectangle[3] <= 0 || rectangle[4] <= 0) { arrays->extra.error = GL_INVALID_VALUE; return 0; }
     GLint viewport[4], active = 0, vao = 0, buffer = 0, program = 0;
@@ -1280,7 +1282,7 @@ void brighton_fixed_observe(struct brighton_client_arrays *arrays, uint32_t slot
         return;
     }
     case 301: case 307: case 54: case 56: case 380: case 383: {
-        if ((slot == 301 || slot == 54) && count >= 3) brighton_gl_texture_note(arrays, words[0], (GLint)words[1], 0);
+        if ((slot == 301 || slot == 54) && count >= 3) brighton_gl_texture_note(arrays, words[0], (GLint)words[1], arrays->extra.es30 ? (GLint)words[2] : 0);
         if (!arrays->fixed || count < 3 || words[0] != GL_TEXTURE_2D || words[1] != 0) return;
         struct fixed_texture *texture = bound_texture(arrays->fixed);
         if (texture && texture->name && texture->generate_mipmap) glGenerateMipmap(GL_TEXTURE_2D);

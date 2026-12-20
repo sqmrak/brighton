@@ -49,19 +49,15 @@ struct brighton_sync_group {
 };
 
 static uint32_t next_sync = 0x5C000000u;
-static PFNEGLCREATESYNCKHRPROC create_sync;
 static PFNEGLDESTROYSYNCKHRPROC destroy_sync;
 static PFNEGLCLIENTWAITSYNCKHRPROC client_wait;
-static PFNEGLWAITSYNCKHRPROC server_wait;
 
 int brighton_ios_gl_extra_initialize(struct brighton_extra_state *state, EGLDisplay display,
     struct brighton_extra_state *share, const char *extensions) {
     state->display = display;
-    create_sync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
     destroy_sync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
     client_wait = (PFNEGLCLIENTWAITSYNCKHRPROC)eglGetProcAddress("eglClientWaitSyncKHR");
-    server_wait = (PFNEGLWAITSYNCKHRPROC)eglGetProcAddress("eglWaitSyncKHR");
-    if (!create_sync || !destroy_sync || !client_wait || !server_wait) return BRIGHTON_GL_UNSUPPORTED;
+    if (!destroy_sync || !client_wait) return BRIGHTON_GL_UNSUPPORTED;
     if (brighton_gl_has_extension(extensions, "GL_EXT_occlusion_query_boolean")) {
         state->gen_queries = (PFNGLGENQUERIESEXTPROC)eglGetProcAddress("glGenQueriesEXT");
         state->delete_queries = (PFNGLDELETEQUERIESEXTPROC)eglGetProcAddress("glDeleteQueriesEXT");
@@ -515,7 +511,7 @@ int brighton_ios_gl_extra(uint32_t slot, const uint32_t *words, size_t count, br
     case 465: {
         if (count != 1) return BRIGHTON_GL_ARGUMENT;
         if (!live(state->fences, words[0])) return ios_error(state, GL_INVALID_OPERATION);
-        EGLSyncKHR sync = create_sync(state->display, EGL_SYNC_FENCE_KHR, NULL);
+        EGLSyncKHR sync = brighton_gl_fence(state->display);
         if (sync == EGL_NO_SYNC_KHR) return BRIGHTON_GL_EGL;
         EGLSyncKHR old = state->fence_syncs[words[0] - 1];
         state->fence_syncs[words[0] - 1] = sync;
@@ -537,7 +533,7 @@ int brighton_ios_gl_extra(uint32_t slot, const uint32_t *words, size_t count, br
         if (words[0] != GL_TEXTURE) return ios_error(state, GL_INVALID_ENUM);
         if (words[1] && !glIsTexture(words[1])) return ios_error(state, GL_INVALID_VALUE);
         /* ES2 cannot track a texture's last use, test completion of the current queue */
-        EGLSyncKHR sync = create_sync(state->display, EGL_SYNC_FENCE_KHR, NULL);
+        EGLSyncKHR sync = brighton_gl_fence(state->display);
         if (sync == EGL_NO_SYNC_KHR) return BRIGHTON_GL_EGL;
         EGLint result = client_wait(state->display, sync, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, 0);
         if (!destroy_sync(state->display, sync)) return BRIGHTON_GL_EGL;
@@ -551,7 +547,7 @@ int brighton_ios_gl_extra(uint32_t slot, const uint32_t *words, size_t count, br
         if (words[1]) return ios_error(state, GL_INVALID_VALUE);
         struct brighton_sync_entry *entry = sync_entry(state, 0);
         if (!entry || next_sync == UINT32_MAX) return BRIGHTON_GL_CAPACITY;
-        EGLSyncKHR sync = create_sync(state->display, EGL_SYNC_FENCE_KHR, NULL);
+        EGLSyncKHR sync = brighton_gl_fence(state->display);
         if (sync == EGL_NO_SYNC_KHR) return BRIGHTON_GL_EGL;
         entry->sync = sync;
         entry->handle = ++next_sync;
@@ -578,7 +574,7 @@ int brighton_ios_gl_extra(uint32_t slot, const uint32_t *words, size_t count, br
         struct brighton_sync_entry *entry = words[0] ? sync_entry(state, words[0]) : NULL;
         uint64_t timeout = (uint64_t)words[2] | (uint64_t)words[3] << 32;
         if (!entry || (slot == 908 ? words[1] & ~1u : words[1] || timeout != UINT64_MAX)) return ios_error(state, GL_INVALID_VALUE);
-        if (slot == 909) return server_wait(state->display, entry->sync, 0) ? 0 : BRIGHTON_GL_EGL;
+        if (slot == 909) return brighton_gl_wait(state->display, entry->sync) ? 0 : BRIGHTON_GL_EGL;
         EGLint result = client_wait(state->display, entry->sync, 0, 0);
         if (result == EGL_CONDITION_SATISFIED_KHR) { *output = APPLE_ALREADY_SIGNALED; return 0; }
         if (result != EGL_TIMEOUT_EXPIRED_KHR) return BRIGHTON_GL_EGL;

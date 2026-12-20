@@ -86,7 +86,8 @@ static PFNEGLCREATEIMAGEKHRPROC create_image;
 static PFNEGLDESTROYIMAGEKHRPROC destroy_image;
 static PFNEGLCREATESYNCKHRPROC create_sync;
 static PFNEGLDESTROYSYNCKHRPROC destroy_sync;
-static PFNEGLWAITSYNCKHRPROC wait_sync;
+static PFNEGLWAITSYNCKHRPROC server_wait;
+static PFNEGLSIGNALSYNCKHRPROC signal_sync;
 static PFNEGLCLIENTWAITSYNCKHRPROC poll_sync;
 static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_texture;
 /* looked up once: the loader searches by name on every eglGetProcAddress, and the ios binds a vertex array object per batch */
@@ -121,6 +122,22 @@ static struct gl_surface *find_surface(uint32_t id) {
     return NULL;
 }
 
+EGLSyncKHR brighton_gl_fence(EGLDisplay display) {
+    if (!signal_sync) return create_sync(display, EGL_SYNC_FENCE_KHR, NULL);
+    /* ANGLE D3D11 has reusable syncs but no GPU fence between EGLImage users */
+    EGLSyncKHR sync = create_sync(display, EGL_SYNC_REUSABLE_KHR, NULL);
+    if (sync == EGL_NO_SYNC_KHR) return sync;
+    glFinish();
+    if (signal_sync(display, sync, EGL_SIGNALED_KHR)) return sync;
+    if (!destroy_sync(display, sync)) BRIGHTON_GL_LOG("cannot release failed reusable sync");
+    return EGL_NO_SYNC_KHR;
+}
+
+int brighton_gl_wait(EGLDisplay display, EGLSyncKHR sync) {
+    if (server_wait) return server_wait(display, sync, 0) == EGL_TRUE;
+    return poll_sync(display, sync, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, EGL_FOREVER_KHR) == EGL_CONDITION_SATISFIED_KHR;
+}
+
 static int settle_finish(void) {
     if (finish_sync == EGL_NO_SYNC_KHR) return 0;
     uint64_t started = brighton_stats_on() ? brighton_stats_now() : 0;
@@ -137,7 +154,7 @@ static int settle_finish(void) {
 
 /* the previous finish is waited for, so the host queue never holds more than the work between two of them */
 static int defer_finish(struct gl_context *context) {
-    EGLSyncKHR sync = create_sync(context->display, EGL_SYNC_FENCE_KHR, NULL);
+    EGLSyncKHR sync = brighton_gl_fence(context->display);
     if (sync == EGL_NO_SYNC_KHR) return BRIGHTON_GL_EGL;
     glFlush();
     int result = settle_finish();
@@ -151,7 +168,7 @@ static int defer_finish(struct gl_context *context) {
 /* a texture another context drew before the ios glFinish must be complete when this one samples it */
 static int order_after_finish(struct gl_context *context) {
     if (finish_sync == EGL_NO_SYNC_KHR || context->finish_seen == finish_serial) return 0;
-    if (!wait_sync(finish_display, finish_sync, 0)) return BRIGHTON_GL_EGL;
+    if (!brighton_gl_wait(finish_display, finish_sync)) return BRIGHTON_GL_EGL;
     context->finish_seen = finish_serial;
     if (brighton_stats_on()) brighton_stats_add(BRIGHTON_STAT_FINISH_SERVER_WAITS, 1);
     return 0;
@@ -209,7 +226,10 @@ static void observe_call(struct gl_context *context, uint32_t slot, const uint32
     brighton_fixed_observe(&context->arrays, slot, words, count, memory, owner);
     if (slot == 643) brighton_gl_buffers_deleted(&context->arrays, words, count, memory, owner);
     if (slot == 769) brighton_gl_vaos_deleted(&context->arrays, words, count, memory, owner);
-    if ((slot == 380 || slot == 912) && count >= 2) brighton_gl_texture_note(&context->arrays, words[0], slot == 912 ? 0 : (GLint)words[1], 0);
+    if ((slot == 380 || slot == 912) && count >= 3) {
+        GLint format = context->arrays.extra.es30 ? (slot == 912 ? (GLint)words[2] : GL_RGBA) : 0;
+        brighton_gl_texture_note(&context->arrays, words[0], slot == 912 ? 0 : (GLint)words[1], format);
+    }
     switch (slot) {
     case 672: case 673: case 677: case 679: case 667: case 669: case 756:
         brighton_fixed_samples_invalidate(&context->arrays);
@@ -218,8 +238,8 @@ static void observe_call(struct gl_context *context, uint32_t slot, const uint32
 }
 
 static int initialize_extensions(EGLDisplay display) {
-    static const char *const egl_required[] = {"EGL_KHR_image_base", "EGL_KHR_gl_texture_2D_image", "EGL_KHR_fence_sync", "EGL_KHR_wait_sync"};
-    static const char *const gles_required[] = {"GL_OES_EGL_image", "GL_OES_EGL_sync"};
+    static const char *const egl_required[] = {"EGL_KHR_image_base", "EGL_KHR_gl_texture_2D_image"};
+    static const char *const gles_required[] = {"GL_OES_EGL_image"};
     const char *egl_list = eglQueryString(display, EGL_EXTENSIONS);
     const char *gles_list = (const char *)glGetString(GL_EXTENSIONS);
     int missing = 0;
@@ -240,12 +260,24 @@ static int initialize_extensions(EGLDisplay display) {
     destroy_image = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
     create_sync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
     destroy_sync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
-    wait_sync = (PFNEGLWAITSYNCKHRPROC)eglGetProcAddress("eglWaitSyncKHR");
+    int fences = brighton_gl_has_extension(egl_list, "EGL_KHR_fence_sync") &&
+        brighton_gl_has_extension(gles_list, "GL_OES_EGL_sync");
+    server_wait = fences && brighton_gl_has_extension(egl_list, "EGL_KHR_wait_sync") ?
+        (PFNEGLWAITSYNCKHRPROC)eglGetProcAddress("eglWaitSyncKHR") : NULL;
+    signal_sync = NULL;
+    if (!fences) {
+        if (brighton_gl_has_extension(egl_list, "EGL_KHR_reusable_sync"))
+            signal_sync = (PFNEGLSIGNALSYNCKHRPROC)eglGetProcAddress("eglSignalSyncKHR");
+        if (!signal_sync) {
+            BRIGHTON_GL_LOG("host egl lacks fence and reusable sync support");
+            return BRIGHTON_GL_UNSUPPORTED;
+        }
+    }
     poll_sync = (PFNEGLCLIENTWAITSYNCKHRPROC)eglGetProcAddress("eglClientWaitSyncKHR");
     image_texture = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
     bind_vertex_array = (PFNGLBINDVERTEXARRAYOESPROC)eglGetProcAddress("glBindVertexArrayOES");
     is_vertex_array = (PFNGLISVERTEXARRAYOESPROC)eglGetProcAddress("glIsVertexArrayOES");
-    if (create_image && destroy_image && create_sync && destroy_sync && wait_sync && poll_sync && image_texture) return 0;
+    if (create_image && destroy_image && create_sync && destroy_sync && poll_sync && image_texture) return 0;
     BRIGHTON_GL_LOG("host egl advertises the image and sync extensions but does not export their functions");
     return BRIGHTON_GL_UNSUPPORTED;
 }
@@ -264,6 +296,7 @@ static void queue_error(struct gl_context *context, GLenum error) {
 }
 
 static int scalar_call(uint32_t slot, const uint32_t *words, size_t count, GLuint default_framebuffer, struct gl_context *context, uint32_t *output) {
+    if (context->arrays.extra.es30 && slot >= 811 && slot <= 839) return BRIGHTON_GL_UNSUPPORTED;
     switch (slot) {
 #include "brighton_ios_gl_scalar.inc"
     default: return BRIGHTON_GL_UNSUPPORTED;
@@ -365,6 +398,10 @@ int brighton_ios_gl_string(uint32_t id, uint32_t name, char *output, uint32_t ca
         const char *host = (const char *)glGetString(GL_EXTENSIONS);
         written = 0;
         for (unsigned i = 0; i < sizeof(advertised) / sizeof(advertised[0]) && written >= 0 && (uint32_t)written < capacity; i++) {
+            if (context->arrays.extra.es30 && (!strcmp(advertised[i].name, "GL_EXT_separate_shader_objects") ||
+                !strcmp(advertised[i].name, "GL_OES_draw_texture") ||
+                !strcmp(advertised[i].name, "GL_APPLE_framebuffer_multisample") ||
+                !strcmp(advertised[i].name, "GL_IMG_texture_compression_pvrtc"))) continue;
             if (advertised[i].host && !brighton_gl_has_extension(host, advertised[i].host)) continue;
             written += snprintf(output + written, capacity - (uint32_t)written, "%s%s", written ? " " : "", advertised[i].name);
         }
@@ -621,6 +658,25 @@ int32_t brighton_ios_gl_execute(uint32_t id, uint32_t slot, const uint32_t *word
     return result;
 }
 
+static EGLContext producer_context(EGLDisplay display, EGLConfig config, struct gl_context *parent) {
+    const EGLint es31[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 1, EGL_NONE};
+    const EGLint es30[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    EGLContext share = parent ? parent->egl : EGL_NO_CONTEXT;
+    if (!parent || !parent->arrays.extra.es30) {
+        EGLContext context = eglCreateContext(display, config, share, es31);
+        if (context != EGL_NO_CONTEXT) return context;
+        EGLint error = eglGetError();
+        if (parent || (error != EGL_BAD_MATCH && error != EGL_BAD_ATTRIBUTE)) {
+            BRIGHTON_GL_LOG("host refused an OpenGL ES 3.1 context, egl 0x%x", error);
+            return EGL_NO_CONTEXT;
+        }
+    }
+    /* ANGLE on Direct3D 11 can present IOSurfaces but rejects the ES 3.1 minor version */
+    EGLContext context = eglCreateContext(display, config, share, es30);
+    if (context == EGL_NO_CONTEXT) BRIGHTON_GL_LOG("host refused an OpenGL ES 3.0 context, egl 0x%x", eglGetError());
+    return context;
+}
+
 int brighton_ios_gl_create(uint32_t share, uint32_t *output) {
     if (!output) return BRIGHTON_GL_ARGUMENT;
     *output = 0;
@@ -655,15 +711,13 @@ int brighton_ios_gl_create(uint32_t share, uint32_t *output) {
         EGLint count = 0;
         const EGLint attributes[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
-        const EGLint client[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 1, EGL_NONE};
         const EGLint size[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
         if (!eglBindAPI(EGL_OPENGL_ES_API) || !eglChooseConfig(context->display, attributes, &config, 1, &count) || count != 1) {
             BRIGHTON_GL_LOG("host egl has no OpenGL ES 3 pbuffer config, egl 0x%x", eglGetError());
             result = BRIGHTON_GL_EGL;
         } else {
-            context->egl = eglCreateContext(context->display, config, parent ? parent->egl : EGL_NO_CONTEXT, client);
+            context->egl = producer_context(context->display, config, parent);
             if (context->egl == EGL_NO_CONTEXT) {
-                BRIGHTON_GL_LOG("host refused an OpenGL ES 3.1 context, egl 0x%x", eglGetError());
                 result = BRIGHTON_GL_EGL;
             } else {
                 context->pbuffer = eglCreatePbufferSurface(context->display, config, size);
@@ -677,7 +731,16 @@ int brighton_ios_gl_create(uint32_t share, uint32_t *output) {
     if (!result) {
         context->thread = brighton_thread_current();
         result = make_current(context);
-        if (!result) result = initialize_extensions(context->display);
+        if (!result) {
+            GLint major = 0, minor = 0;
+            glGetIntegerv(GL_MAJOR_VERSION, &major);
+            glGetIntegerv(GL_MINOR_VERSION, &minor);
+            context->arrays.extra.es30 = major == 3 && minor == 0;
+            if (major < 3) result = BRIGHTON_GL_UNSUPPORTED;
+            else result = initialize_extensions(context->display);
+            if (!result && !any_context && context->arrays.extra.es30)
+                BRIGHTON_GL_LOG("ios gl: using OpenGL ES 3.0 on %s", (const char *)glGetString(GL_RENDERER));
+        }
         if (!result) result = brighton_ios_gl_extra_initialize(&context->arrays.extra, context->display,
             parent ? &parent->arrays.extra : NULL,
             (const char *)glGetString(GL_EXTENSIONS));
@@ -714,7 +777,7 @@ static int delete_buffers(struct gl_context *context, struct gl_surface *surface
     for (unsigned i = 0; i < BUFFER_COUNT; i++) {
         struct gl_buffer *buffer = &surface->buffers[i];
         if (buffer->consumer != EGL_NO_SYNC_KHR) {
-            if (!wait_sync(context->display, buffer->consumer, 0)) result = BRIGHTON_GL_EGL;
+            if (!brighton_gl_wait(context->display, buffer->consumer)) result = BRIGHTON_GL_EGL;
             if (!destroy_sync(context->display, buffer->consumer)) result = BRIGHTON_GL_EGL;
         }
         if (buffer->producer != EGL_NO_SYNC_KHR && !destroy_sync(context->display, buffer->producer)) result = BRIGHTON_GL_EGL;
@@ -854,7 +917,7 @@ static int present_measured(uint32_t id, uint32_t surface_id) {
     if (!result) {
         struct gl_buffer *back = &surface->buffers[next];
         if (back->consumer != EGL_NO_SYNC_KHR) {
-            if (!wait_sync(context->display, back->consumer, 0)) result = BRIGHTON_GL_EGL;
+            if (!brighton_gl_wait(context->display, back->consumer)) result = BRIGHTON_GL_EGL;
             else if (!destroy_sync(context->display, back->consumer)) result = BRIGHTON_GL_EGL;
             else back->consumer = EGL_NO_SYNC_KHR;
         }
@@ -871,7 +934,7 @@ static int present_measured(uint32_t id, uint32_t surface_id) {
         }
     }
     if (!result) {
-        completed = create_sync(context->display, EGL_SYNC_FENCE_KHR, NULL);
+        completed = brighton_gl_fence(context->display);
         if (completed == EGL_NO_SYNC_KHR) {
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)previous_framebuffer);
             glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)previous_read);
@@ -1023,12 +1086,12 @@ static int image_bind_measured(uint32_t id, uint64_t key, uint32_t width, uint32
     }
     if (!result) {
         if (image->consumer != EGL_NO_SYNC_KHR) {
-            if (!wait_sync(context->display, image->consumer, 0)) result = BRIGHTON_GL_EGL;
+            if (!brighton_gl_wait(context->display, image->consumer)) result = BRIGHTON_GL_EGL;
             else if (!destroy_sync(context->display, image->consumer)) result = BRIGHTON_GL_EGL;
             else image->consumer = EGL_NO_SYNC_KHR;
         }
         /* another context may still be drawing into the image */
-        if (!result && image->producer != EGL_NO_SYNC_KHR && !wait_sync(context->display, image->producer, 0)) result = BRIGHTON_GL_EGL;
+        if (!result && image->producer != EGL_NO_SYNC_KHR && !brighton_gl_wait(context->display, image->producer)) result = BRIGHTON_GL_EGL;
         if (!result) {
             image_texture(GL_TEXTURE_2D, image->image);
             /* plane views keep one R8/RG8 store while each texture selects its ES2 channel mapping */
@@ -1095,7 +1158,7 @@ static int image_upload_measured(uint32_t id, uint64_t key, const uint8_t *pixel
     }
     if (!result) {
         /* another ios context can import the upload before this context draws again */
-        EGLSyncKHR completed = create_sync(context->display, EGL_SYNC_FENCE_KHR, NULL);
+        EGLSyncKHR completed = brighton_gl_fence(context->display);
         if (completed == EGL_NO_SYNC_KHR) result = BRIGHTON_GL_EGL;
         else {
             /* the consumer waits on the fence with eglWaitSync, the flush only has to submit it. glFinish here cost 0.6 ms a frame on adreno 830 */
@@ -1132,7 +1195,7 @@ static int image_read_measured(uint32_t id, uint64_t key, uint8_t *pixels, uint3
     int result = !context || !image ? BRIGHTON_GL_STALE : image->width != width || image->height != height ? BRIGHTON_GL_ARGUMENT : 0;
     if (!result) result = make_current(context);
     /* an upload by another context may still be on its way */
-    if (!result && image->producer != EGL_NO_SYNC_KHR && !wait_sync(context->display, image->producer, 0)) result = BRIGHTON_GL_EGL;
+    if (!result && image->producer != EGL_NO_SYNC_KHR && !brighton_gl_wait(context->display, image->producer)) result = BRIGHTON_GL_EGL;
     if (!result) {
         save_ios_errors(context);
         GLint framebuffer = 0, texture = 0;
@@ -1236,7 +1299,7 @@ static int image_present_measured(uint32_t id, uint32_t key) {
     int result = !context || !image ? BRIGHTON_GL_STALE : make_current(context);
     if (!result) {
         save_ios_errors(context);
-        EGLSyncKHR completed = create_sync(context->display, EGL_SYNC_FENCE_KHR, NULL);
+        EGLSyncKHR completed = brighton_gl_fence(context->display);
         if (completed == EGL_NO_SYNC_KHR) result = BRIGHTON_GL_EGL;
         else {
             glFlush();
@@ -1262,10 +1325,10 @@ static int image_ready(struct gl_context *context, uint64_t key, uint32_t width,
     }
     if (!result && !image) result = image_create(context, key, width, height, &image);
     if (!result && image->consumer != EGL_NO_SYNC_KHR) {
-        if (!wait_sync(context->display, image->consumer, 0) || !destroy_sync(context->display, image->consumer)) result = BRIGHTON_GL_EGL;
+        if (!brighton_gl_wait(context->display, image->consumer) || !destroy_sync(context->display, image->consumer)) result = BRIGHTON_GL_EGL;
         else image->consumer = EGL_NO_SYNC_KHR;
     }
-    if (!result && image->producer != EGL_NO_SYNC_KHR && !wait_sync(context->display, image->producer, 0)) result = BRIGHTON_GL_EGL;
+    if (!result && image->producer != EGL_NO_SYNC_KHR && !brighton_gl_wait(context->display, image->producer)) result = BRIGHTON_GL_EGL;
     if (!result) {
         image->used = next_sequence++;
         *output = image;
@@ -1453,7 +1516,7 @@ static int drawable_measured(uint32_t id, uint32_t operation, uint32_t key, uint
         if (!result) result = drawable_blit(context, image);
         if (!result) {
             /* the display context waits on this fence before it samples the image */
-            EGLSyncKHR completed = create_sync(context->display, EGL_SYNC_FENCE_KHR, NULL);
+            EGLSyncKHR completed = brighton_gl_fence(context->display);
             if (completed == EGL_NO_SYNC_KHR) result = BRIGHTON_GL_EGL;
             else {
                 glFlush();
@@ -1613,7 +1676,7 @@ int brighton_ios_gl_release(uint64_t lease) {
     int result = !image && !buffer ? BRIGHTON_GL_STALE : !brighton_thread_equal(reader_thread, brighton_thread_current()) ? BRIGHTON_GL_THREAD :
         display == EGL_NO_DISPLAY || eglGetCurrentContext() != reader || eglGetCurrentDisplay() != display ? BRIGHTON_GL_EGL : 0;
     if (!result) {
-        EGLSyncKHR completed = create_sync(display, EGL_SYNC_FENCE_KHR, NULL);
+        EGLSyncKHR completed = brighton_gl_fence(display);
         if (completed == EGL_NO_SYNC_KHR) result = BRIGHTON_GL_EGL;
         else {
             glFlush();

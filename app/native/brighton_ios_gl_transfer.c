@@ -519,7 +519,13 @@ static int texture_pixels(uint32_t slot, const uint32_t *words, brighton_gl_memo
     if (image && (words[5] != 0 || !brighton_pixel_internal_ok(words[2], format))) return BRIGHTON_GL_ARGUMENT;
     if (!read && !image && brighton_pixel_level_dependent(fmt)) {
         GLint stored = 0;
-        glGetTexLevelParameteriv(words[0], (GLint)words[1], GL_TEXTURE_INTERNAL_FORMAT, &stored);
+        if (arrays->extra.es30) {
+            GLint immutable = 0;
+            GLenum target = words[0] >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && words[0] <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z
+                ? GL_TEXTURE_CUBE_MAP : words[0];
+            glGetTexParameteriv(target, GL_TEXTURE_IMMUTABLE_FORMAT, &immutable);
+            if (immutable) stored = format == GL_LUMINANCE_ALPHA ? GL_RG8 : GL_R8;
+        } else glGetTexLevelParameteriv(words[0], (GLint)words[1], GL_TEXTURE_INTERNAL_FORMAT, &stored);
         brighton_pixel_for_level(fmt, (uint32_t)stored);
     }
     if (read || address || !image) {
@@ -1659,6 +1665,10 @@ int brighton_gl_attrib_pointer(struct brighton_client_arrays *arrays, uint32_t i
 
 int brighton_ios_gl_pointer(uint32_t slot, const uint32_t *words, size_t count,
     brighton_gl_memory memory, void *owner, GLuint default_framebuffer, struct brighton_client_arrays *arrays, uint32_t *output) {
+    /* level queries, compute readback and program pipelines are ES 3.1 entry points */
+    if (arrays->extra.es30 && ((slot >= 123 && slot <= 125) || (slot >= 811 && slot <= 839) ||
+        slot == 689 || slot == 904 || (slot == 383 && count == 9 && brighton_pvrtc_size(words[6], 1, 1))))
+        return BRIGHTON_GL_UNSUPPORTED;
     switch (slot) {
     case 123:
         if (count != 5) return BRIGHTON_GL_ARGUMENT;

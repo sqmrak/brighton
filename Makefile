@@ -61,7 +61,7 @@ ios-prep:
 	$(BRIGHTON_SWIFT) build --build-system native --configuration release \
 	    --product BrightonIOSPrep --jobs $(BRIGHTON_JOBS) -Xswiftc -use-ld=$(BRIGHTON_HOST_LINKER)
 
-# requires an EGL driver with an ES 3.1 context
+# the full gpu suite exercises ES 3.1, the fallback tests use Mesa ES 3.0
 BRIGHTON_GPU_LIBS ?= -lEGL -lGLESv2 -lpthread -lm
 
 
@@ -96,6 +96,15 @@ ios-gl-format-test:
 	@mkdir -p .build/app-tests
 	$(BRIGHTON_HOST_CC) -std=c99 -Wall -Wextra -Werror -O2 -Iapp/native app/native/brighton_ios_gl_format.c tests/ios_gl_format_test.c -o .build/app-tests/ios-gl-format-test
 	.build/app-tests/ios-gl-format-test
+
+.PHONY: ios-gl-es30-test
+ios-gl-es30-test:
+	@mkdir -p .build/app-tests
+	$(BRIGHTON_HOST_CC) -std=c99 -Wall -Wextra -Werror -O2 -Iapp/native -Icore/session \
+	    $(BRIGHTON_GL_SOURCES) tests/ios_gl_es30_test.c tests/ios_gl_capabilities.c \
+	    -Wl,--wrap=eglQueryString -Wl,--wrap=glGetString $(BRIGHTON_GPU_LIBS) -o .build/app-tests/ios-gl-es30-test
+	EGL_PLATFORM=surfaceless MESA_GLES_VERSION_OVERRIDE=3.0 .build/app-tests/ios-gl-es30-test
+	EGL_PLATFORM=surfaceless MESA_GLES_VERSION_OVERRIDE=3.0 BRIGHTON_TEST_REUSABLE_SYNC=1 .build/app-tests/ios-gl-es30-test
 
 ios-gl-test:
 	@mkdir -p .build/app-tests
@@ -203,7 +212,8 @@ ios-gl-capability-test:
 	@mkdir -p .build/app-tests
 	$(BRIGHTON_HOST_CC) -std=c99 -Wall -Wextra -Werror -O2 -Iapp/native -Icore/session \
 	    app/native/brighton_egl.c app/native/brighton_stats.c app/native/brighton_ios_gl.c app/native/brighton_ios_gl_transfer.c app/native/brighton_ios_gl_extra.c app/native/brighton_ios_gl_format.c app/native/brighton_pvrtc.c app/native/brighton_ios_gl_fixed.c app/native/brighton_ios_gl_fixed_program.c tests/ios_gl_gpu_test.c tests/ios_gl_capabilities.c \
-	    -Wl,--wrap=glGetString $(BRIGHTON_GPU_LIBS) -o .build/app-tests/ios-gl-capability-test
+	    -Wl,--wrap=eglQueryString -Wl,--wrap=glGetString $(BRIGHTON_GPU_LIBS) -o .build/app-tests/ios-gl-capability-test
+	EGL_PLATFORM=surfaceless MESA_GLES_VERSION_OVERRIDE=3.0 BRIGHTON_TEST_REUSABLE_SYNC=1 .build/app-tests/ios-gl-capability-test --displayed-image-cache
 	EGL_PLATFORM=surfaceless BRIGHTON_TEST_GL_HIDE=GL_EXT_copy_image .build/app-tests/ios-gl-capability-test --copy-levels
 	EGL_PLATFORM=surfaceless BRIGHTON_TEST_GL_HIDE=GL_KHR_debug .build/app-tests/ios-gl-capability-test --markers
 	EGL_PLATFORM=surfaceless BRIGHTON_TEST_GL_HIDE=GL_EXT_separate_shader_objects .build/app-tests/ios-gl-capability-test --pipelines

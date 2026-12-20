@@ -52,6 +52,7 @@ void brighton_gl_shadow_table_release(struct brighton_shadow_table *table);
 #define BRIGHTON_EXTRA_NAMES 256
 
 struct brighton_extra_state {
+    uint8_t es30;
     uint8_t fences[BRIGHTON_EXTRA_NAMES];
     EGLSyncKHR fence_syncs[BRIGHTON_EXTRA_NAMES];
     GLuint queries[BRIGHTON_EXTRA_NAMES];
@@ -158,6 +159,8 @@ struct brighton_shadow_table *brighton_gl_shadow_table(struct brighton_extra_sta
 void brighton_gl_buffers_deleted(struct brighton_client_arrays *arrays, const uint32_t *words, size_t count,
     brighton_gl_memory memory, void *owner);
 void brighton_gl_storage_deleted(struct brighton_extra_state *state, const GLuint *names, uint32_t count);
+EGLSyncKHR brighton_gl_fence(EGLDisplay display);
+int brighton_gl_wait(EGLDisplay display, EGLSyncKHR sync);
 int brighton_gl_has_extension(const char *list, const char *name);
 /* the sampler swizzle of the texture bound to target, a BRIGHTON_SWIZZLE_* kind */
 void brighton_gl_texture_swizzle(GLenum target, unsigned kind);

@@ -1,3 +1,4 @@
+#include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,4 +38,17 @@ const GLubyte *__wrap_glGetString(GLenum name) {
     }
     filtered[used] = 0;
     return (const GLubyte *)filtered;
+}
+
+const char *__real_eglQueryString(EGLDisplay display, EGLint name);
+
+const char *__wrap_eglQueryString(EGLDisplay display, EGLint name) {
+    const char *extensions = __real_eglQueryString(display, name);
+    if (!extensions || name != EGL_EXTENSIONS || !getenv("BRIGHTON_TEST_REUSABLE_SYNC")) return extensions;
+    static char filtered[32768];
+    if (strlen(extensions) >= sizeof(filtered)) return NULL;
+    strcpy(filtered, extensions);
+    char *fence = strstr(filtered, "EGL_KHR_fence_sync");
+    if (fence) memset(fence, ' ', strlen("EGL_KHR_fence_sync"));
+    return filtered;
 }

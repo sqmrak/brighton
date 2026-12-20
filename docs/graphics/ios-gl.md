@@ -7,10 +7,10 @@ backboardd on ipod touch 4 (10b500) and SpringBoard's render server on ipad 1 (9
 
 ## how it works
 
-- a host that lacks a required egl or gles extension, an es 3.1 context, or compiles a generated shader badly is named in logcat (tag `Brighton`) with its renderer string
+- a host that lacks a required egl or gles extension, an es 3 context, or compiles a generated shader badly is named in logcat (tag `Brighton`) with its renderer string
 - `gli*` entry points of GLEngine are hooked in every process (one shared cache address). a context is the token `0xB160xxxx` plus the host id
 - every slot of both dispatch tables points at an unmapped native address. a slot without an implemented call raises `GL_INVALID_OPERATION`
-- host producer contexts require gles 3.1 and egl context creation with a minor version. ios shaders and api strings remain es2; es1 draws use generated glsl es 3.00, smooth lines use glsl es 3.10 and `EXT_geometry_shader`
+- host producer contexts request gles 3.1. if egl rejects the minor version, brighton requests es 3.0 and checks the actual context version. ios shaders and api strings remain es2; es1 draws use generated glsl es 3.00, smooth lines use glsl es 3.10 and `EXT_geometry_shader`
 - the host cannot allocate ios memory, so `BrightonIOSCall` runs the ios `malloc`, `memset` and `memcmp`. `glGetString` answers live in a per-context pool made that way
 - CoreAnimation binds an IOSurface to a texture with `gliSetInteger` selectors `0x38e` (id, target, formats, size) and `0x399`. one EGLImage per surface id is shared by every context and the display
 - `IOMobileFramebufferSwapSetLayer` presents the image of the surface it shows. surfaces the host never saw use the cpu scanout
@@ -62,7 +62,9 @@ attachment queries report the guest renderbuffer type and name even when the hos
 
 - `glMapBufferOES`, `glMapBufferRangeEXT`, `glFlushMappedBufferRangeEXT`, `glUnmapBufferOES`, `glGetBufferPointervOES`: a block of the ios heap holds the mapped range. it starts as the bytes of the buffer when the access does not invalidate them (always for `glMapBufferOES`, which keeps them), from the copy the driver keeps of every uploaded buffer (up to 32 mib in all), or read from the host buffer when there is no copy. `glGetBufferSubData` answers the same way. the unmap uploads the block, a flush uploads its range
 - `glDrawRangeElements`, `GL_UNSIGNED_INT` indices (host `OES_element_index_uint`)
-- apple fences and syncs use `EGL_KHR_fence_sync`. a test polls the fence, a client wait uses its 64-bit timeout and flush flag, a server wait uses `EGL_KHR_wait_sync`. sync handles belong to the sharegroup and stay live when their creating context is destroyed. deleted sync handles are never reused. each sharegroup holds up to 256 syncs, each context up to 256 fences
+- on ES 3.0, the driver omits separate shader objects, draw texture, framebuffer multisampling and pvrtc from the guest extension list. texture level queries, compute readback and smooth lines require ES 3.1.
+- when GPU fences are unavailable, the driver finishes the issuing context before signaling an `EGL_KHR_reusable_sync` for the consumer.
+- apple fences and syncs normally use `EGL_KHR_fence_sync`. a test polls the fence, a client wait uses its 64-bit timeout and flush flag, a server wait uses `EGL_KHR_wait_sync`. sync handles belong to the sharegroup and stay live when their creating context is destroyed. deleted sync handles are never reused. each sharegroup holds up to 256 syncs, each context up to 256 fences
 - `EXT_occlusion_query_boolean` uses the host's queries, including result availability, empty and occluded draws, and deferred deletion of active queries. queries belong to their context, with up to 256 live names
 - `EXT_texture_storage` uses the core `glTexStorage2D` of the es 3 host for 2d and cube textures, so the host does not need to list the extension. the sized formats of the extension map to host formats in `brighton_ios_gl_format.c`: luminance, alpha and luminance alpha storage is red or red/green with a sampler swizzle, BGRA8 is RGBA8, 32 bit depth is 24 bit. storage is immutable, data updates use `glTexSubImage2D`, and `TEXTURE_IMMUTABLE_FORMAT_EXT` reports the host state. an unknown target or format is `GL_INVALID_ENUM`
 - `APPLE_texture_max_level` sets and queries the host mip range. queries and max level are advertised only when the host supports their extension
@@ -78,7 +80,7 @@ attachment queries report the guest renderbuffer type and name even when the hos
 
 ## texture formats
 
-`brighton_ios_gl_format.c` is the one table of ios texture formats. it has no gl dependency and `make ios-gl-format-test` covers it. the host is an es 3.1 context, so the table names sized es3 formats where es2 had unsized ones.
+`brighton_ios_gl_format.c` is the one table of ios texture formats. it has no gl dependency and `make ios-gl-format-test` covers it. the host is an es 3 context, so the table names sized es3 formats where es2 had unsized ones.
 
 - alpha, luminance, luminance alpha, rgb and rgba keep their unsized formats with `UNSIGNED_BYTE`, 565, 4444 and 5551.
 - bgra maps to rgba after a byte swap (`GL_EXT_texture_format_BGRA8888`).
