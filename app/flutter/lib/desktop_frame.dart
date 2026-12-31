@@ -12,6 +12,27 @@ double desktopDeviceAspect(DesktopGuest profile, {bool landscape = false}) {
   return landscape ? 1 / aspect : aspect;
 }
 
+/// geometry of the drawn device body and hardware buttons for native window clipping
+Map<String, Object> desktopDeviceShape(
+  DesktopGuest profile, {
+  bool landscape = false,
+}) {
+  final geometry = _FrameGeometry(profile);
+  final aspect = geometry.width / geometry.height;
+  return {
+    'aspect': landscape ? 1 / aspect : aspect,
+    'width': geometry.width,
+    'height': geometry.height,
+    'bodyWidth': geometry.bodyWidth,
+    'bodyHeight': geometry.bodyHeight,
+    'corner': geometry.corner,
+    'sleep': geometry.sleep,
+    'tablet': geometry.tablet,
+    'older': geometry.older,
+    'landscape': landscape,
+  };
+}
+
 class DesktopDisplay extends ValueNotifier<ui.Image?> {
   DesktopDisplay() : super(null);
 

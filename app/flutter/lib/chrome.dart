@@ -368,11 +368,13 @@ class BrightonConsoleInfo extends StatelessWidget {
     required this.icon,
     required this.title,
     this.detail,
+    this.trailing,
   });
 
   final IconData icon;
   final String title;
   final String? detail;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -384,7 +386,7 @@ class BrightonConsoleInfo extends StatelessWidget {
         borderRadius: BorderRadius.circular(18),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.fromLTRB(12, 12, trailing == null ? 12 : 6, 12),
         child: Row(
           children: [
             Icon(icon, color: colors.onSecondaryContainer),
@@ -409,6 +411,7 @@ class BrightonConsoleInfo extends StatelessWidget {
                 ],
               ),
             ),
+            if (trailing case final widget?) widget,
           ],
         ),
       ),

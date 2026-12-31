@@ -68,4 +68,19 @@ void main() {
       }
     },
   );
+
+  test('desktopDeviceShape matches desktopDeviceAspect', () {
+    for (final profile in DesktopGuest.values) {
+      for (final landscape in [false, true]) {
+        final shape = desktopDeviceShape(profile, landscape: landscape);
+        expect(
+          shape['aspect'],
+          closeTo(desktopDeviceAspect(profile, landscape: landscape), 1e-6),
+        );
+        expect(shape['landscape'], landscape);
+        expect(shape['width'], greaterThan(shape['bodyWidth']! as double));
+        expect(shape['height'], greaterThan(shape['bodyHeight']! as double));
+      }
+    }
+  });
 }

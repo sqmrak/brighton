@@ -34,12 +34,27 @@ class FlutterWindow : public Win32Window {
   // Files dropped on the window go to Dart on "dev.brighton.app/drop" (the .ipa install)
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> drop_channel_;
 
-  // "dev.brighton.app/window": compact (the window shrinks to the phone, aspect = width / height) and restore
+  // "dev.brighton.app/window": compact (the window shrinks to the phone, shaped to its bezel) and restore
+  struct CompactShape {
+    double aspect = 0.6;
+    double width = 0;
+    double height = 0;
+    double body_width = 0;
+    double body_height = 0;
+    double corner = 0;
+    double sleep = 0;
+    bool tablet = false;
+    bool older = false;
+    bool landscape = false;
+    bool valid = false;
+  };
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
   WINDOWPLACEMENT placement_before_compact_{};
   LONG_PTR saved_style_ = 0;
   bool compact_ = false;
-  void Compact(double aspect);
+  CompactShape compact_shape_{};
+  void Compact(const CompactShape& shape);
+  void ApplyCompactRegion();
   void RestoreFromCompact();
   WNDPROC view_procedure_ = nullptr;
   void HandleDrop(HDROP drop);

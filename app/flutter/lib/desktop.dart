@@ -230,14 +230,102 @@ class _DesktopConsoleState extends State<DesktopConsole> {
       !_resizing.value &&
       !_installing;
 
-  String? _selectedDiskPath() {
+  String? _selectedGuestDirectory() {
     final custom = _guest.text.trim();
     final directory = custom.isEmpty
         ? managedDesktopGuestPath(_selected, _dataDirectory)
         : custom;
-    if (directory == null || directory.isEmpty) return null;
+    return directory == null || directory.isEmpty ? null : directory;
+  }
+
+  String? _selectedDiskPath() {
+    final directory = _selectedGuestDirectory();
+    if (directory == null) return null;
     final path = '$directory/disk.hfs';
     return File(path).existsSync() ? path : null;
+  }
+
+  Future<void> _confirmDeleteDisk() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (!_canResizeDisk) return;
+    final directory = _selectedGuestDirectory();
+    if (directory == null) return;
+    final custom = _guest.text.trim().isNotEmpty;
+    final strings = context.strings;
+    final confirmed = await showBrightonDialog<bool>(
+      context: context,
+      builder: (context) {
+        final colors = Theme.of(context).colorScheme;
+        return AlertDialog(
+          scrollable: true,
+          title: Text(strings.confirmDeleteCurrentDisk),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(strings.permanentDeletion),
+              const SizedBox(height: 8),
+              SelectableText(
+                directory,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(strings.cancel),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.error,
+                foregroundColor: colors.onError,
+              ),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(strings.confirm),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted ||
+        !_canResizeDisk ||
+        confirmed != true ||
+        directory != _selectedGuestDirectory()) {
+      return;
+    }
+    await _deleteDisk(directory, custom: custom);
+  }
+
+  Future<void> _deleteDisk(String directory, {required bool custom}) async {
+    setState(() => _resizing.value = true);
+    try {
+      if (custom) {
+        // never delete unrelated files inside a user-chosen directory
+        for (final name in desktopGuestFiles) {
+          final file = File('$directory/$name');
+          if (await file.exists()) await file.delete();
+        }
+      } else {
+        // remove the whole managed directory so prepareDesktopGuest cleanly rebuilds it
+        final folder = Directory(directory);
+        if (await folder.exists()) await folder.delete(recursive: true);
+      }
+      if (_activePath == directory) _activePath = null;
+      if (mounted) _notify(context.strings.diskNotPrepared);
+    } catch (error) {
+      _log('$error\n');
+      if (mounted) _notify(context.strings.operationError);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _resizing.value = false;
+          _diskReady = _checkDisk();
+        });
+      }
+    }
   }
 
   String _diskSizeSubtitle(BuildContext context, int preferredGiB) {
@@ -453,10 +541,14 @@ class _DesktopConsoleState extends State<DesktopConsole> {
     await Navigator.of(context).push(
       brightonRoute<void>(
         '/settings',
-        ValueListenableBuilder(
-          valueListenable: _preferences,
-          builder: (context, value, _) {
+        ListenableBuilder(
+          listenable: Listenable.merge([_preferences, _guest, _resizing]),
+          builder: (context, _) {
+            final value = _preferences.value;
             final strings = context.strings;
+            final hasDisk = _selectedDiskPath() != null;
+            final diskEnabled = hasDisk ? _canResizeDisk : _canSelectGuest;
+            final colors = Theme.of(context).colorScheme;
             return Scaffold(
               appBar: brightonSettingsAppBar(context, strings.settings),
               body: BrightonBackdrop(
@@ -467,42 +559,53 @@ class _DesktopConsoleState extends State<DesktopConsole> {
                       strings.deviceAndDisk,
                       Icons.storage_rounded,
                       [
-                        ListenableBuilder(
-                          listenable: _guest,
-                          builder: (context, _) => ListTile(
-                            leading: const Icon(Icons.devices_rounded),
-                            title: Text(strings.deviceProfiles),
-                            subtitle: Text(
-                              _guest.text.trim().isEmpty
-                                  ? '${value.profile.release} · ${value.profile.build}'
-                                  : strings.desktopGuestDirectory,
-                            ),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: _canSelectGuest ? _showProfiles : null,
+                        ListTile(
+                          leading: const Icon(Icons.devices_rounded),
+                          title: Text(strings.deviceProfiles),
+                          subtitle: Text(
+                            _guest.text.trim().isEmpty
+                                ? '${value.profile.release} · ${value.profile.build}'
+                                : strings.desktopGuestDirectory,
                           ),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: _canSelectGuest ? _showProfiles : null,
                         ),
-                        ListenableBuilder(
-                          listenable: Listenable.merge([_guest, _resizing]),
-                          builder: (context, _) {
-                            final hasDisk = _selectedDiskPath() != null;
-                            final enabled = hasDisk ? _canResizeDisk : _canSelectGuest;
-                            return ListTile(
-                              leading: const Icon(Icons.storage_outlined),
-                              title: Text(
-                                hasDisk
-                                    ? strings.currentDiskSize
-                                    : strings.diskSize,
-                              ),
-                              subtitle: Text(
-                                _resizing.value
-                                    ? strings.busy
-                                    : _diskSizeSubtitle(context, value.diskGiB),
-                              ),
-                              trailing: const Icon(Icons.chevron_right_rounded),
-                              onTap: enabled ? _showDiskSizes : null,
-                            );
-                          },
+                        ListTile(
+                          leading: const Icon(Icons.storage_outlined),
+                          title: Text(
+                            hasDisk
+                                ? strings.currentDiskSize
+                                : strings.diskSize,
+                          ),
+                          subtitle: Text(
+                            _resizing.value
+                                ? strings.busy
+                                : _diskSizeSubtitle(context, value.diskGiB),
+                          ),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: diskEnabled ? _showDiskSizes : null,
                         ),
+                        if (hasDisk)
+                          ListTile(
+                            leading: Icon(
+                              Icons.delete_outline_rounded,
+                              color: _canResizeDisk
+                                  ? colors.error
+                                  : colors.onSurface.withValues(alpha: 0.38),
+                            ),
+                            title: Text(
+                              strings.deleteCurrentDisk,
+                              style: _canResizeDisk
+                                  ? TextStyle(color: colors.error)
+                                  : null,
+                            ),
+                            subtitle: Text(
+                              _selectedGuestDirectory() ?? '',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: _canResizeDisk ? _confirmDeleteDisk : null,
+                          ),
                         Padding(
                           padding: const EdgeInsets.all(16),
                           child: Column(
@@ -1358,6 +1461,14 @@ class _DesktopConsoleState extends State<DesktopConsole> {
                   ? strings.diskReadyToStart
                   : strings.diskNotPrepared,
               detail: resolution,
+              trailing: _diskReady && _selectedDiskPath() != null
+                  ? IconButton(
+                      tooltip: strings.deleteCurrentDisk,
+                      color: Theme.of(context).colorScheme.error,
+                      onPressed: _canResizeDisk ? _confirmDeleteDisk : null,
+                      icon: const Icon(Icons.delete_outline_rounded),
+                    )
+                  : null,
             ),
             if (custom && !_diskReady)
               TextButton.icon(
@@ -1494,13 +1605,13 @@ class _DesktopConsoleState extends State<DesktopConsole> {
 
   Future<void> _sizeWindow(bool on) async {
     final frame = _frame;
-    final aspect = desktopDeviceAspect(
+    final shape = desktopDeviceShape(
       _activeGuest ?? _selected,
       landscape: frame != null && frame.width > frame.height,
     );
     try {
       await const MethodChannel('dev.brighton.app/window')
-          .invokeMethod<void>(on ? 'compact' : 'restore', on ? aspect : null);
+          .invokeMethod<void>(on ? 'compact' : 'restore', on ? shape : null);
     } catch (error) {
       _log('$error\n');
     }
@@ -1513,7 +1624,7 @@ class _DesktopConsoleState extends State<DesktopConsole> {
     child: Focus(
       autofocus: true,
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: Colors.transparent,
         body: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onSecondaryTap: () => _setCompact(false),

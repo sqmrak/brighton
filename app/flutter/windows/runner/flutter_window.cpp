@@ -1,9 +1,17 @@
 #include "flutter_window.h"
 
+#include <cmath>
+#include <dwmapi.h>
 #include <optional>
 #include <shellapi.h>
 #include <string>
 #include <variant>
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#define DWMWCP_DEFAULT 0
+#define DWMWCP_DONOTROUND 1
+#endif
 
 #include <flutter/standard_method_codec.h>
 
@@ -41,9 +49,37 @@ bool FlutterWindow::OnCreate() {
       &flutter::StandardMethodCodec::GetInstance());
   window_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     if (call.method_name() == "compact") {
-      double aspect = 0.6;
-      if (const auto* value = std::get_if<double>(call.arguments())) aspect = *value;
-      Compact(aspect);
+      CompactShape shape;
+      if (const auto* value = std::get_if<double>(call.arguments())) {
+        shape.aspect = *value;
+      } else if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {
+        auto read_double = [map](const char* key, double fallback) -> double {
+          auto it = map->find(flutter::EncodableValue(key));
+          if (it == map->end()) return fallback;
+          if (const auto* d = std::get_if<double>(&it->second)) return *d;
+          if (const auto* i = std::get_if<int32_t>(&it->second)) return static_cast<double>(*i);
+          if (const auto* l = std::get_if<int64_t>(&it->second)) return static_cast<double>(*l);
+          return fallback;
+        };
+        auto read_bool = [map](const char* key, bool fallback) -> bool {
+          auto it = map->find(flutter::EncodableValue(key));
+          if (it == map->end()) return fallback;
+          if (const auto* b = std::get_if<bool>(&it->second)) return *b;
+          return fallback;
+        };
+        shape.aspect = read_double("aspect", shape.aspect);
+        shape.width = read_double("width", 0);
+        shape.height = read_double("height", 0);
+        shape.body_width = read_double("bodyWidth", 0);
+        shape.body_height = read_double("bodyHeight", 0);
+        shape.corner = read_double("corner", 0);
+        shape.sleep = read_double("sleep", 0);
+        shape.tablet = read_bool("tablet", false);
+        shape.older = read_bool("older", false);
+        shape.landscape = read_bool("landscape", false);
+        shape.valid = shape.width > 0 && shape.height > 0 && shape.body_width > 0 && shape.body_height > 0;
+      }
+      Compact(shape);
       result->Success();
     } else if (call.method_name() == "restore") {
       RestoreFromCompact();
@@ -107,15 +143,18 @@ void FlutterWindow::HandleDrop(HDROP drop) {
   }
 }
 
-void FlutterWindow::Compact(double aspect) {
+void FlutterWindow::Compact(const CompactShape& shape) {
   HWND window = GetHandle();
-  if (!window || aspect <= 0.1 || aspect > 10) return;
+  if (!window || shape.aspect <= 0.1 || shape.aspect > 10) return;
+  compact_shape_ = shape;
   if (!compact_) {
     placement_before_compact_.length = sizeof(placement_before_compact_);
     GetWindowPlacement(window, &placement_before_compact_);
     if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
     saved_style_ = GetWindowLongPtrW(window, GWL_STYLE);
     SetWindowLongPtrW(window, GWL_STYLE, (saved_style_ & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+    DWORD corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     compact_ = true;
   }
   MONITORINFO monitor{sizeof(monitor)};
@@ -123,21 +162,92 @@ void FlutterWindow::Compact(double aspect) {
   RECT work = monitor.rcWork;
   LONG height = static_cast<LONG>((work.bottom - work.top) * 0.85);
   LONG limit = static_cast<LONG>((work.right - work.left) * 0.85);
-  if (height * aspect > limit) height = static_cast<LONG>(limit / aspect);
-  LONG width = static_cast<LONG>(height * aspect);
+  if (height * shape.aspect > limit) height = static_cast<LONG>(limit / shape.aspect);
+  LONG width = static_cast<LONG>(height * shape.aspect);
   LONG left = work.left + (work.right - work.left - width) / 2;
   LONG top = work.top + (work.bottom - work.top - height) / 2;
   SetWindowPos(window, nullptr, left, top, width, height,
                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  ApplyCompactRegion();
+}
+
+void FlutterWindow::ApplyCompactRegion() {
+  HWND window = GetHandle();
+  if (!window || !compact_ || !compact_shape_.valid) return;
+  RECT rect{};
+  GetClientRect(window, &rect);
+  const double win_w = static_cast<double>(rect.right - rect.left);
+  const double win_h = static_cast<double>(rect.bottom - rect.top);
+  if (win_w <= 0 || win_h <= 0) return;
+
+  const auto& s = compact_shape_;
+  const double logical_w = s.landscape ? s.height : s.width;
+  const double logical_h = s.landscape ? s.width : s.height;
+  const double scale_x = win_w / logical_w;
+  const double scale_y = win_h / logical_h;
+
+  // matches _DeviceBody.paint in app/flutter/lib/desktop_frame.dart (translate(4, 1.4))
+  auto make_part = [&](double x, double y, double w, double h, double r) -> HRGN {
+    double px = x + 4.0;
+    double py = y + 1.4;
+    double left, top, right, bottom;
+    if (s.landscape) {
+      // RotatedBox(quarterTurns: 1) rotates 90 deg clockwise
+      left = (s.height - (py + h)) * scale_x;
+      top = px * scale_y;
+      right = (s.height - py) * scale_x;
+      bottom = (px + w) * scale_y;
+    } else {
+      left = px * scale_x;
+      top = py * scale_y;
+      right = (px + w) * scale_x;
+      bottom = (py + h) * scale_y;
+    }
+    int rx = static_cast<int>(std::lround(2.0 * r * scale_x));
+    int ry = static_cast<int>(std::lround(2.0 * r * scale_y));
+    return CreateRoundRectRgn(
+        static_cast<int>(std::lround(left)),
+        static_cast<int>(std::lround(top)),
+        static_cast<int>(std::lround(right)),
+        static_cast<int>(std::lround(bottom)),
+        rx, ry);
+  };
+
+  HRGN region = make_part(0.0, 0.0, s.body_width, s.body_height, s.corner);
+  if (!region) return;
+  auto add_part = [&](double x, double y, double w, double h, double r) {
+    HRGN part = make_part(x, y, w, h, r);
+    if (part) {
+      CombineRgn(region, region, part, RGN_OR);
+      DeleteObject(part);
+    }
+  };
+  add_part(s.sleep, -1.4, 10.0, 2.4, 0.6);
+  if (!s.older) {
+    for (bool lower : {false, true}) {
+      if (s.tablet) {
+        add_part(s.body_width - 1.0, lower ? 51.0 : 38.0, 2.3, 11.0, 1.0);
+      } else {
+        add_part(-1.3, lower ? 40.0 : 29.0, 2.8, 6.0, 1.0);
+      }
+    }
+  }
+  if (!SetWindowRgn(window, region, TRUE)) {
+    DeleteObject(region);
+  }
 }
 
 void FlutterWindow::RestoreFromCompact() {
   if (!compact_) return;
   compact_ = false;
-  SetWindowLongPtrW(GetHandle(), GWL_STYLE, saved_style_);
-  SetWindowPos(GetHandle(), nullptr, 0, 0, 0, 0,
+  HWND window = GetHandle();
+  SetWindowRgn(window, nullptr, TRUE);
+  DWORD corner = DWMWCP_DEFAULT;
+  DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+  SetWindowLongPtrW(window, GWL_STYLE, saved_style_);
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-  SetWindowPlacement(GetHandle(), &placement_before_compact_);
+  SetWindowPlacement(window, &placement_before_compact_);
 }
 
 void FlutterWindow::OnDestroy() {
@@ -171,6 +281,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_DROPFILES:
       HandleDrop(reinterpret_cast<HDROP>(wparam));
       return 0;
+    case WM_SIZE:
+      if (compact_) {
+        LRESULT res = Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+        ApplyCompactRegion();
+        return res;
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
