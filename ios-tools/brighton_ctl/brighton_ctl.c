@@ -326,10 +326,31 @@ static void clear_launch_services_cache(void) {
     if (closedir(directory) != 0) die("cannot close " CACHES ": %s", strerror(errno));
 }
 
-/* uicache handles the installation map; clearing LaunchServices forces SpringBoard to pick up changes */
+/* stop lsd without letting it flush a stale LaunchServices-*.csstore back to disk;
+   launchd restarts it on demand and it rebuilds the database from installation.plist */
+static void stop_lsd(void) {
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    size_t length = 0;
+    if (sysctl(mib, 4, NULL, &length, NULL, 0) != 0 || length == 0) return;
+    struct kinfo_proc *processes = malloc(length);
+    if (!processes) return;
+    if (sysctl(mib, 4, processes, &length, NULL, 0) == 0) {
+        size_t count = length / sizeof *processes;
+        pid_t self = getpid();
+        for (size_t index = 0; index < count; index++) {
+            pid_t pid = processes[index].kp_proc.p_pid;
+            if (pid > 1 && pid != self && strcmp(processes[index].kp_proc.p_comm, "lsd") == 0) {
+                kill(pid, SIGKILL);
+            }
+        }
+    }
+    free(processes);
+}
+
+/* uicache handles the installation map, but on iOS 6 it leaves a stale LaunchServices-*.csstore
+   without newly registered User apps; stopping lsd and clearing it forces a clean rebuild */
 static void refresh(void) {
     if (access("/usr/bin/uicache", X_OK) != 0) die("application registration needs uikittools from Cydia");
-    clear_launch_services_cache();
     pid_t child = fork();
     if (child < 0) die("cannot start uicache: %s", strerror(errno));
     if (child == 0) {
@@ -345,6 +366,8 @@ static void refresh(void) {
     do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
     if (waited < 0) die("cannot wait for uicache: %s", strerror(errno));
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) die("uicache failed: %d", status);
+    stop_lsd();
+    clear_launch_services_cache();
 }
 
 /* the installation cache springboard lists apps from: System for /Applications, User for installed apps */
