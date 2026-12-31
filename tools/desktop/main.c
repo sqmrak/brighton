@@ -668,10 +668,11 @@ static int capture(struct screen *screen, uint64_t token, struct wire_frame *out
     if (boot) {
         if (brighton_session_frame(token, screen->pixels, screen->capacity)) return -1;
         /* the boot framebuffer is bgra, the wire carries rgba */
-        for (size_t i = 0; i < (size_t)screen->panel_width * screen->panel_height * 4; i += 4) {
-            uint8_t blue = screen->pixels[i];
-            screen->pixels[i] = screen->pixels[i + 2];
-            screen->pixels[i + 2] = blue;
+        uint32_t *words = (uint32_t *)screen->pixels;
+        size_t count = (size_t)screen->panel_width * screen->panel_height;
+        for (size_t i = 0; i < count; i++) {
+            uint32_t pixel = words[i];
+            words[i] = (pixel & 0xFF00FF00u) | ((pixel & 0x00FF0000u) >> 16) | ((pixel & 0x000000FFu) << 16);
         }
         out->pixels = screen->pixels;
         out->width = screen->panel_width;
@@ -945,7 +946,14 @@ static int run(struct screen *screen, uint64_t token, FILE *wire, int dimensions
             }
         }
         if (frame_time(&now)) return -1;
-        deadline = brighton_frame_next_deadline(deadline, now, poll_period);
+        /* boot-screen readback copies and byte-swaps the whole panel, and a sleeping panel has nothing to show;
+         * poll slower unless an active transfer needs fast socket pumping */
+        uint64_t next_period = poll_period;
+        if (!keys_install_file) {
+            if (screen->previous_mode == 0) next_period = NANOS_PER_SECOND / 10;
+            else if (screen->previous_mode == 1) next_period = NANOS_PER_SECOND / 15;
+        }
+        deadline = brighton_frame_next_deadline(deadline, now, next_period);
     }
 }
 

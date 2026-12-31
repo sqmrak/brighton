@@ -217,7 +217,17 @@ final class BrightonBlockDisk {
         guard count <= Self.scratchBytes, UInt64(address) + UInt64(count) <= 0x1_0000_0000 else {
             throw HFSPlusError.corrupt("disk buffer bounds")
         }
+        if count == 0 { return }
+        // common single-page transfer avoids allocating a per-page array
+        if Int(address & 4095) + count <= 4096 {
+            let physical = try cpu.translatedAddress(address, access: reading ? .write : .read)
+            guard let host = cpu.hostAddress(ofPhysicalRAM: physical) else { throw HFSPlusError.corrupt("disk buffer outside RAM") }
+            try transfer(offset: offset, buffer: host + Int(physical & 0xFFF), count: count, reading: reading)
+            if reading { try cpu.writePhysical8((host + Int(physical & 0xFFF)).load(as: UInt8.self), physical) }
+            return
+        }
         var pages: [(UInt32, UnsafeMutableRawPointer, Int)] = []
+        pages.reserveCapacity((Int(address & 4095) + count + 4095) >> 12)
         var done = 0
         while done < count {
             let cursor = address + UInt32(done), run = min(count - done, 4096 - Int(cursor & 4095))

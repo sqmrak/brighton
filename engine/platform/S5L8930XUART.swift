@@ -61,8 +61,13 @@ final class S5L8930XUART: MMIODevice {
 
     private var registers = [UInt32](repeating: 0, count: Int(windowLength / 4))
     private var receiveFIFO: [UInt8] = []
+    private var receiveHead = 0
     private var transmitFIFO: [UInt8] = []
+    private var transmitHead = 0
     private var incoming = [UInt8](repeating: 0, count: fifoDepth)
+
+    private var receiveCount: Int { receiveFIFO.count - receiveHead }
+    private var transmitCount: Int { transmitFIFO.count - transmitHead }
     /// reset leaves the transmitter empty, the event a pulse transmit
     /// interrupt reports
     private var pending = transmitPending
@@ -86,19 +91,24 @@ final class S5L8930XUART: MMIODevice {
         switch offset {
         case Self.status:
             var value = pending
-            if !receiveFIFO.isEmpty { value |= Self.receiveReady }
-            if transmitFIFO.isEmpty { value |= Self.transmitterEmpty }
+            if receiveCount > 0 { value |= Self.receiveReady }
+            if transmitCount == 0 { value |= Self.transmitterEmpty }
             return value
         case Self.errorStatus:
             return 0
         case Self.fifoStatus:
-            return Self.count(receiveFIFO.count, shift: 0, full: 8) | Self.count(transmitFIFO.count, shift: 4, full: 9)
+            return Self.count(receiveCount, shift: 0, full: 8) | Self.count(transmitCount, shift: 4, full: 9)
         case Self.modemStatus:
             return 1
         case Self.receiveBuffer:
-            guard !receiveFIFO.isEmpty else { return 0 }
-            let byte = receiveFIFO.removeFirst()
-            if receiveFIFO.isEmpty { service() }
+            guard receiveCount > 0 else { return 0 }
+            let byte = receiveFIFO[receiveHead]
+            receiveHead += 1
+            if receiveHead == receiveFIFO.count {
+                receiveFIFO.removeAll(keepingCapacity: true)
+                receiveHead = 0
+                service()
+            }
             return UInt32(byte)
         default:
             return register(offset)
@@ -116,14 +126,18 @@ final class S5L8930XUART: MMIODevice {
             // delivery raises the interrupt again
             pending &= ~(value & Self.pendingBits)
         case Self.fifoControl:
-            if value & Self.resetReceiveFIFO != 0 { receiveFIFO.removeAll() }
+            if value & Self.resetReceiveFIFO != 0 {
+                receiveFIFO.removeAll(keepingCapacity: true)
+                receiveHead = 0
+            }
             if value & Self.resetTransmitFIFO != 0 {
-                transmitFIFO.removeAll()
+                transmitFIFO.removeAll(keepingCapacity: true)
+                transmitHead = 0
                 pending |= Self.transmitPending
             }
             registers[Int(offset / 4)] = value & ~(Self.resetReceiveFIFO | Self.resetTransmitFIFO)
         case Self.transmitHolding:
-            if transmitFIFO.count < Self.fifoDepth { transmitFIFO.append(UInt8(truncatingIfNeeded: value)) }
+            if transmitCount < Self.fifoDepth { transmitFIFO.append(UInt8(truncatingIfNeeded: value)) }
         case Self.errorStatus, Self.fifoStatus, Self.modemStatus, Self.receiveBuffer:
             break
         default:
@@ -136,13 +150,29 @@ final class S5L8930XUART: MMIODevice {
     /// line. runs on every access, and from the run loop when the link has
     /// bytes for the ios
     func service() {
-        if !transmitFIFO.isEmpty {
-            let sent = link.map { link in transmitFIFO.withUnsafeBytes { link.transmit($0) } } ?? transmitFIFO.count
-            transmitFIFO.removeFirst(min(sent, transmitFIFO.count))
-            if transmitFIFO.isEmpty { pending |= Self.transmitPending }
+        if transmitCount > 0 {
+            let remaining = transmitCount
+            let sent = link.map { link in
+                transmitFIFO.withUnsafeBytes { bytes in
+                    link.transmit(UnsafeRawBufferPointer(rebasing: bytes[transmitHead..<bytes.count]))
+                }
+            } ?? remaining
+            transmitHead += min(sent, remaining)
+            if transmitHead >= transmitFIFO.count {
+                transmitFIFO.removeAll(keepingCapacity: true)
+                transmitHead = 0
+                pending |= Self.transmitPending
+            } else if transmitFIFO.count >= Self.fifoDepth * 4 {
+                transmitFIFO.removeFirst(transmitHead)
+                transmitHead = 0
+            }
         }
-        if receiving, let link, receiveFIFO.count < Self.fifoDepth {
-            let room = Self.fifoDepth - receiveFIFO.count
+        if receiving, let link, receiveCount < Self.fifoDepth {
+            if receiveHead > 0 && receiveFIFO.count >= Self.fifoDepth * 4 {
+                receiveFIFO.removeFirst(receiveHead)
+                receiveHead = 0
+            }
+            let room = Self.fifoDepth - receiveCount
             let received = incoming.withUnsafeMutableBytes { link.receive(into: UnsafeMutableRawBufferPointer(rebasing: $0[0..<room])) }
             if received > 0 {
                 receiveFIFO.append(contentsOf: incoming[0..<received])
